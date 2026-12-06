@@ -152,6 +152,16 @@
   .go:active { transform: scale(0.98); }
   .reset { width: 60px; height: 60px; border-radius: 18px; border: 1px solid var(--rule); background: var(--card); color: var(--mid); display: grid; place-items: center; }
 
+  /* Get-ready countdown: full-screen veil above everything, gone when the clock starts */
+  .veil { position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(23, 18, 14, 0.82); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); color: #f5f0e8; opacity: 0; pointer-events: none; transition: opacity 0.25s; }
+  .veil.on { opacity: 1; pointer-events: auto; }
+  .veil .v-num { font-family: var(--serif); font-weight: 300; font-size: min(46vw, 11rem); line-height: 1; font-variant-numeric: tabular-nums; }
+  .veil .v-num.pop { animation: vpop 1s ease-out both; }
+  .veil .v-cap { font-size: 0.7rem; letter-spacing: 0.2em; text-transform: uppercase; opacity: 0.7; margin-top: 8px; }
+  .veil .v-sub { font-size: 0.6rem; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.45; margin-top: 28px; }
+  @keyframes vpop { 0% { transform: scale(1.5); opacity: 0; } 18% { transform: scale(1); opacity: 1; } 80% { opacity: 1; } 100% { transform: scale(0.88); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .veil .v-num.pop { animation: none; } }
+
   .toast {
     position: fixed; left: 50%; transform: translateX(-50%); width: min(444px, calc(100% - 36px));
     top: calc(env(safe-area-inset-top, 0px) + 70px); z-index: 5; background: var(--ink); color: var(--paper);
@@ -257,6 +267,8 @@
 </div>
 
 <div class="toast" id="toast" hidden></div>
+
+<div class="veil" id="veil" aria-live="assertive"><div class="v-num" id="v-num"></div><div class="v-cap">Get ready</div><div class="v-sub">Tap to cancel</div></div>
 
 <div class="scrim" id="scrim" hidden></div>
 <div class="sheet" id="sheet" role="dialog" aria-label="Recipe settings" hidden>
@@ -441,7 +453,7 @@
   function heroInfo(p, a, e) {
     if (a < 0 || (e === 0 && (!running() || counting()))) {
       const s = p.steps[0];
-      return { label: counting() ? 'Get ready' : 'First up', g: s.g, step: s.name + ' · ' + s.note, next: 'Target <b>' + fmtT(R.target) + '</b>' };
+      return { label: 'First up', g: s.g, step: s.name + ' · ' + s.note, next: 'Target <b>' + fmtT(R.target) + '</b>' };
     }
     const s = p.steps[a], nx = p.steps[a + 1];
     if (e >= MAX) return { label: 'Finished', g: p.hot, step: 'Brew complete', next: 'Stopped at <b>5:00</b>' };
@@ -464,7 +476,7 @@
       }).join('');
     $('screen').innerHTML =
       '<div class="hero"><div><div class="h-label">' + h.label + '</div><div class="h-grams">' + fmtG(h.g) + '<small>g</small></div><div class="h-step">' + h.step + '</div></div>' +
-      '<div class="h-right"><div class="h-time">' + (counting() ? countLeft() : fmtT(e)) + '</div><div class="h-next">' + h.next + '</div></div></div>' +
+      '<div class="h-right"><div class="h-time">' + fmtT(e) + '</div><div class="h-next">' + h.next + '</div></div></div>' +
       '<div class="segbar">' + segs + '</div><div class="segscale"><span>0:00</span><span>' + fmtT(R.target) + '</span></div>' +
       '<ul class="steps">' + rows + '</ul>';
   }
@@ -504,6 +516,12 @@
     setIcedTheme();
     $('app').classList.toggle('cue', Date.now() < cueUntil);
     renderScreen(p, a, e);
+    const veil = $('veil'), left = run0 ? countLeft() : 0;
+    veil.classList.toggle('on', run0);
+    if (run0 && $('v-num').textContent !== String(left)) {
+      const n = $('v-num'); n.textContent = left;
+      n.classList.remove('pop'); void n.offsetWidth; n.classList.add('pop');
+    } else if (!run0 && !veil.classList.contains('on')) $('v-num').textContent = '';
 
     $('go').textContent = e >= MAX ? 'Done' : run ? (run0 ? 'Cancel' : 'Pause') : started ? 'Resume' : 'Start';
     $('go').classList.toggle('paused', run);
@@ -686,6 +704,7 @@
 
   // ── Controls ──
   $('go').addEventListener('click', () => { if (elapsed() >= MAX) return; running() ? pause() : start(); });
+  $('veil').addEventListener('click', () => { if (counting()) pause(); });
   $('reset').addEventListener('click', reset);
   $('sound-btn').addEventListener('click', () => {
     sound = !sound;
