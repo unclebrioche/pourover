@@ -282,6 +282,7 @@
 <script>
 (() => {
   const MAX = 300; // 5:00 hard stop
+  const COUNT = 3; // seconds of get-ready countdown before a fresh start
   const KEY = 'pourover_v2';
   const $ = id => document.getElementById(id);
   const FIELDS = ['coffee', 'ratio', 'bloom', 'interval', 'pours', 'target', 'mode'];
@@ -360,15 +361,20 @@
     return { water, hot, ice, iced, steps };
   }
 
-  const elapsed = () => Math.min(MAX, T.base + (T.startedAt ? (Date.now() - T.startedAt) / 1000 : 0));
+  // Raw time can be negative: a fresh start sets startedAt COUNT seconds into the future.
+  const rawElapsed = () => T.base + (T.startedAt ? (Date.now() - T.startedAt) / 1000 : 0);
+  const elapsed = () => Math.max(0, Math.min(MAX, rawElapsed()));
   const running = () => T.startedAt !== null;
+  const counting = () => running() && rawElapsed() < 0;
+  const countLeft = () => Math.max(0, Math.ceil(-rawElapsed() - 1e-6));
+  const audioPos = () => rawElapsed() + COUNT; // the audio track opens with the countdown beeps
   const activeIdx = (p, e) => { let a = -1; p.steps.forEach((s, i) => { if (e >= s.t) a = i; }); return a; };
 
   // ── Timer ──
   function start() {
     if (elapsed() >= MAX) return;
     openSheet(false);
-    T.startedAt = Date.now();
+    T.startedAt = Date.now() + (T.base === 0 ? COUNT * 1000 : 0);
     if (sound) playAudio();
     requestWake(); persist(); render();
   }
@@ -398,18 +404,20 @@
     const p = plan();
     const key = JSON.stringify([p.steps.map(s => s.t), R.target]);
     if (audio && audioKey === key) return;
-    const sr = 11025, n = sr * (MAX + 2), d = new Float32Array(n);
+    const sr = 11025, n = sr * (MAX + COUNT + 2), d = new Float32Array(n);
     const tone = (t, f, len, amp) => {
       const s0 = Math.floor(t * sr), L = Math.floor(len * sr);
       for (let i = 0; i < L && s0 + i < n; i++) d[s0 + i] += amp * Math.min(1, i / 60) * Math.exp(-5 * i / L) * Math.sin(2 * Math.PI * f * i / sr);
     };
-    tone(0.05, 880, 0.3, 0.5);
+    const O = COUNT; // everything after the countdown is shifted by this
+    for (let k = 0; k < COUNT; k++) tone(k + 0.02, 660, 0.07, 0.22);
+    tone(O + 0.05, 880, 0.3, 0.5);
     p.steps.forEach((s, i) => {
       if (i === 0) return;
-      [3, 2, 1].forEach(k => { if (s.t - k > 0.5) tone(s.t - k, 660, 0.07, 0.22); });
-      tone(s.t, 880, 0.18, 0.6); tone(s.t + 0.2, 1320, 0.4, 0.6);
+      [3, 2, 1].forEach(k => { if (s.t - k > 0.5) tone(O + s.t - k, 660, 0.07, 0.22); });
+      tone(O + s.t, 880, 0.18, 0.6); tone(O + s.t + 0.2, 1320, 0.4, 0.6);
     });
-    [0, 0.3, 0.6].forEach(o => tone(R.target + o, 990, 0.25, 0.6));
+    [0, 0.3, 0.6].forEach(o => tone(O + R.target + o, 990, 0.25, 0.6));
     const buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
     const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
     str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
@@ -423,7 +431,7 @@
   }
   function playAudio() {
     buildTrack();
-    const at = elapsed();
+    const at = Math.max(0, audioPos());
     const seek = () => { try { audio.currentTime = at; } catch (e) {} };
     if (audio.readyState >= 1) seek(); else audio.addEventListener('loadedmetadata', seek, { once: true });
     audio.play().catch(() => {});
@@ -431,9 +439,9 @@
 
   // ── Render ──
   function heroInfo(p, a, e) {
-    if (a < 0 || (e === 0 && !running())) {
+    if (a < 0 || (e === 0 && (!running() || counting()))) {
       const s = p.steps[0];
-      return { label: 'First up', g: s.g, step: s.name + ' · ' + s.note, next: 'Target <b>' + fmtT(R.target) + '</b>' };
+      return { label: counting() ? 'Get ready' : 'First up', g: s.g, step: s.name + ' · ' + s.note, next: 'Target <b>' + fmtT(R.target) + '</b>' };
     }
     const s = p.steps[a], nx = p.steps[a + 1];
     if (e >= MAX) return { label: 'Finished', g: p.hot, step: 'Brew complete', next: 'Stopped at <b>5:00</b>' };
@@ -456,7 +464,7 @@
       }).join('');
     $('screen').innerHTML =
       '<div class="hero"><div><div class="h-label">' + h.label + '</div><div class="h-grams">' + fmtG(h.g) + '<small>g</small></div><div class="h-step">' + h.step + '</div></div>' +
-      '<div class="h-right"><div class="h-time">' + fmtT(e) + '</div><div class="h-next">' + h.next + '</div></div></div>' +
+      '<div class="h-right"><div class="h-time">' + (counting() ? countLeft() : fmtT(e)) + '</div><div class="h-next">' + h.next + '</div></div></div>' +
       '<div class="segbar">' + segs + '</div><div class="segscale"><span>0:00</span><span>' + fmtT(R.target) + '</span></div>' +
       '<ul class="steps">' + rows + '</ul>';
   }
@@ -478,9 +486,9 @@
   }
 
   function render() {
-    const p = plan(), e = elapsed(), a = activeIdx(p, e);
+    const p = plan(), e = elapsed(), a = activeIdx(p, e), run0 = counting();
     if (running() && e >= MAX) { T.base = MAX; T.startedAt = null; if (audio) audio.pause(); releaseWake(); persist(); }
-    const run = running(), started = e > 0;
+    const run = running(), started = e > 0 || run0;
 
     if (a !== lastStep) {
       if (lastStep !== -2 && run && a > 0) cueUntil = Date.now() + 1200;
@@ -497,7 +505,7 @@
     $('app').classList.toggle('cue', Date.now() < cueUntil);
     renderScreen(p, a, e);
 
-    $('go').textContent = e >= MAX ? 'Done' : run ? 'Pause' : started ? 'Resume' : 'Start';
+    $('go').textContent = e >= MAX ? 'Done' : run ? (run0 ? 'Cancel' : 'Pause') : started ? 'Resume' : 'Start';
     $('go').classList.toggle('paused', run);
     $('reset').hidden = run || !started;
     $('awake').textContent = wakeOn && run ? '● Screen stays awake while brewing' : '';
@@ -626,7 +634,7 @@
     recipes.push(r); R.recipeId = r.id; draftName = '';
   }
 
-  $('recipe-btn').addEventListener('click', () => { if (!elapsed()) openSheet(true); });
+  $('recipe-btn').addEventListener('click', () => { if (!elapsed() && !running()) openSheet(true); });
   $('scrim').addEventListener('click', () => openSheet(false));
   $('sheet-done').addEventListener('click', () => openSheet(false));
   $('saved-toggle').addEventListener('click', () => { listOpen = !listOpen; confirmDelId = null; renderList(); });
@@ -694,7 +702,7 @@
     hiddenAt = null;
     if (running()) {
       requestWake();
-      if (audio && sound && Math.abs(audio.currentTime - elapsed()) > 0.6) { try { audio.currentTime = elapsed(); } catch (e) {} }
+      if (audio && sound && Math.abs(audio.currentTime - audioPos()) > 0.6) { try { audio.currentTime = Math.max(0, audioPos()); } catch (e) {} }
       if (away >= 3) {
         const p = plan(), e = elapsed(), s = p.steps[Math.max(0, activeIdx(p, e))];
         const t = $('toast');
